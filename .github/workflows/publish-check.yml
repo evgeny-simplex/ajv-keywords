@@ -1,0 +1,82 @@
+name: publish-check
+
+on:
+  push:
+    branches: [ep/publish-trusted-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.x
+          registry-url: https://registry.npmjs.org/
+      - run: npm install -g npm@11
+      - run: npm --version
+      - name: check the tag, release v5.2.0 of master
+        run: |
+          GITHUB_REF_NAME=v5.2.0
+          GITHUB_SHA=$(git rev-parse origin/master)
+          version="v$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "tagged commit $GITHUB_SHA is not on branch master"
+            exit 1
+          fi
+      - name: check the tag, release v5.2.1
+        id: wrong-version
+        continue-on-error: true
+        run: |
+          GITHUB_REF_NAME=v5.2.1
+          GITHUB_SHA=$(git rev-parse origin/master)
+          version="v$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "tagged commit $GITHUB_SHA is not on branch master"
+            exit 1
+          fi
+      - name: check the tag, commit outside master
+        id: outside-master
+        continue-on-error: true
+        run: |
+          GITHUB_REF_NAME=v5.2.0
+          version="v$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "tagged commit $GITHUB_SHA is not on branch master"
+            exit 1
+          fi
+      - run: test "${{ steps.wrong-version.outcome }} ${{ steps.outside-master.outcome }}" = "failure failure"
+      - run: npm install
+      - run: npm test
+      - if: ${{ !cancelled() }}
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+      - if: ${{ !cancelled() }}
+        run: npm pack --dry-run
+      - name: compare the file list with 5.1.0
+        if: ${{ !cancelled() }}
+        run: |
+          curl -fsS https://registry.npmjs.org/ajv-keywords/-/ajv-keywords-5.1.0.tgz | tar -tz | sed "s|^package/||" | LC_ALL=C sort > "$RUNNER_TEMP/files-5.1.0"
+          npm pack --dry-run --json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8"))[0].files.map((f) => f.path).join("\n")' | LC_ALL=C sort > "$RUNNER_TEMP/files-5.2.0"
+          wc -l "$RUNNER_TEMP/files-5.1.0" "$RUNNER_TEMP/files-5.2.0"
+          diff "$RUNNER_TEMP/files-5.1.0" "$RUNNER_TEMP/files-5.2.0"
